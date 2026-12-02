@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest"
 import { Payment } from "@/data/types"
-import { EXPORT_COLUMNS, exportFilename, toCsv } from "./csv"
+import {
+  DEFAULT_EXPORT_COLUMNS,
+  EXPORT_COLUMNS,
+  exportFilename,
+  exportLabel,
+  parseExportColumns,
+  parseExportScope,
+  toCsv,
+} from "./csv"
 
 /**
  * The export is the file ops hands to a merchant, so a broken cell is a
@@ -81,5 +89,86 @@ describe("exportFilename", () => {
     expect(exportFilename(new Date("2026-03-14T23:00:00.000Z"))).toBe(
       "payments-2026-03-14.csv",
     )
+  })
+
+  it("puts the scope label before the date", () => {
+    expect(exportFilename(new Date("2026-08-13T12:00:00.000Z"), "disputed")).toBe(
+      "payments-disputed-2026-08-13.csv",
+    )
+  })
+
+  it("strips anything from the label that could break the header", () => {
+    expect(
+      exportFilename(new Date("2026-08-13T12:00:00.000Z"), 'x"; evil=../../a'),
+    ).toBe("payments-x-evil-a-2026-08-13.csv")
+  })
+})
+
+describe("column selection (NWP-101)", () => {
+  it("leaves the card last four out by default", () => {
+    expect(DEFAULT_EXPORT_COLUMNS).not.toContain("last4")
+    expect(DEFAULT_EXPORT_COLUMNS).toEqual(
+      EXPORT_COLUMNS.filter((column) => column !== "last4"),
+    )
+
+    const parsed = parseExportColumns(null)
+    expect(parsed).toEqual({ ok: true, value: [...DEFAULT_EXPORT_COLUMNS] })
+
+    const header = toCsv([payment], DEFAULT_EXPORT_COLUMNS).split("\n")[0]
+    expect(header.split(",")).not.toContain("last4")
+    expect(toCsv([payment], DEFAULT_EXPORT_COLUMNS)).not.toContain("4242")
+  })
+
+  it("serializes a subset of columns in the order requested", () => {
+    const parsed = parseExportColumns("currency,amount,id")
+    expect(parsed).toEqual({ ok: true, value: ["currency", "amount", "id"] })
+    if (!parsed.ok) return
+
+    expect(toCsv([payment], parsed.value)).toBe(
+      ["currency,amount,id", "USD,$250.00,pay_0001"].join("\n"),
+    )
+  })
+
+  it("drops duplicate column names, keeping the first position", () => {
+    expect(parseExportColumns("amount,id,amount")).toEqual({
+      ok: true,
+      value: ["amount", "id"],
+    })
+  })
+
+  it("includes the last four only when asked for explicitly", () => {
+    const parsed = parseExportColumns("id,last4")
+    expect(parsed).toEqual({ ok: true, value: ["id", "last4"] })
+    if (!parsed.ok) return
+    expect(toCsv([payment], parsed.value)).toBe(["id,last4", "pay_0001,4242"].join("\n"))
+  })
+
+  it("rejects an empty selection rather than writing an empty file", () => {
+    expect(parseExportColumns("")).toMatchObject({ ok: false })
+    expect(parseExportColumns(" , ,")).toMatchObject({ ok: false })
+  })
+
+  it("rejects a column name that is not on the allowlist", () => {
+    expect(parseExportColumns("id,card_number")).toMatchObject({ ok: false })
+    expect(parseExportColumns("id;DROP TABLE payments")).toMatchObject({ ok: false })
+  })
+})
+
+describe("export scope", () => {
+  it("defaults to the current filter and accepts only current or all", () => {
+    expect(parseExportScope(null)).toEqual({ ok: true, value: "current" })
+    expect(parseExportScope("all")).toEqual({ ok: true, value: "all" })
+    expect(parseExportScope("everything")).toMatchObject({ ok: false })
+  })
+
+  it("labels the file by scope, status, and a known merchant", () => {
+    expect(exportLabel("all", { status: "disputed" })).toBe("all")
+    expect(exportLabel("current", { status: "all" })).toBe("all")
+    expect(exportLabel("current", { status: "disputed" })).toBe("disputed")
+    expect(exportLabel("current", { status: "captured", merchantId: "mch_01" })).toBe(
+      "captured-mch_01",
+    )
+    expect(exportLabel("current", { status: "all", merchantId: "../x" })).toBe("filtered")
+    expect(exportLabel("current", { status: "all", search: "1180" })).toBe("filtered")
   })
 })
